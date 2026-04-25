@@ -1,0 +1,481 @@
+{
+  "project": {
+    "name": "ODrive 固件适配 STM32G473CEU6 硬件平台",
+    "version": "1.0",
+    "date": "2026-04-25",
+    "author": "Steven",
+    "status": "draft"
+  },
+  "overview": {
+    "background": "当前 ODrive 固件基于 STM32F405 微控制器和 DRV8301 门极驱动器设计，支持双轴电机控制。现需要将固件适配到新的硬件平台，该平台采用 STM32G473CEU6 微控制器、DRV8316CR 驱动器、KTM5910 磁编码器，用于单轴无刷电机控制。",
+    "goals": [
+      "将 ODrive 固件从 STM32F4 平台迁移到 STM32G4 平台",
+      "适配 DRV8316CR 三相 PWM 驱动器",
+      "集成 KTM5910 24-bit 磁编码器驱动",
+      "保持 ODrive 核心控制算法和通信协议不变",
+      "确保代码可维护性和可扩展性"
+    ]
+  },
+  "hardware": {
+    "mcu": {
+      "model": "STM32G473CEU6",
+      "core": "ARM Cortex-M4F",
+      "frequency": "170 MHz",
+      "flash": "512 KB",
+      "ram": "128 KB",
+      "package": "UFQFPN-48",
+      "temperature_range": "-40°C ~ 85°C"
+    },
+    "pin_mapping": {
+      "pwm": {
+        "description": "TIM1 FOC 驱动",
+        "pins": [
+          {"pin": "PA8", "function": "TIM1_CH1", "description": "U 相上管 PWM", "af": "AF6"},
+          {"pin": "PA9", "function": "TIM1_CH2", "description": "V 相上管 PWM", "af": "AF6"},
+          {"pin": "PA10", "function": "TIM1_CH3", "description": "W 相上管 PWM", "af": "AF6"},
+          {"pin": "PA12", "function": "TIM1_CH2N", "description": "V 相下管 (互补)", "af": "AF6"},
+          {"pin": "PB13", "function": "TIM1_CH1N", "description": "U 相下管 (互补)", "af": "AF6"},
+          {"pin": "PB15", "function": "TIM1_CH3N", "description": "W 相下管 (互补)", "af": "AF2"}
+        ]
+      },
+      "encoder": {
+        "description": "磁编码器 KTM5910 (SPI3)",
+        "pins": [
+          {"pin": "PB6", "function": "SPI3_CS", "description": "片选 (软件控制)"},
+          {"pin": "PC10", "function": "SPI3_SCK", "description": "时钟"},
+          {"pin": "PC11", "function": "SPI3_MISO", "description": "主机入"},
+          {"pin": "PB5", "function": "SPI3_MOSI", "description": "主机出"}
+        ]
+      },
+      "adc": {
+        "description": "电流/电压采样",
+        "pins": [
+          {"pin": "PA0", "channel": "ADC1_IN1", "function": "SOA (A 相电流)"},
+          {"pin": "PA1", "channel": "ADC2_IN2", "function": "SOB (B 相电流)"},
+          {"pin": "PA2", "channel": "ADC1_IN3", "function": "SOC (C 相电流，备用)"},
+          {"pin": "PA3", "channel": "ADC1_IN4", "function": "V_BAT (电池电压)"},
+          {"pin": "PB0", "channel": "ADC1_IN15", "function": "NTC_MOTOR (电机温度)"},
+          {"pin": "PB1", "channel": "ADC1_IN12", "function": "NTC_MOS (MOS 温度)"}
+        ]
+      },
+      "driver_control": {
+        "description": "驱动器控制",
+        "pins": [
+          {"pin": "PC13", "function": "DRVOFF", "direction": "output", "description": "高电平关闭驱动"},
+          {"pin": "PB12", "function": "nFAULT", "direction": "input", "description": "低电平表示故障"},
+          {"pin": "PB14", "function": "nSLEEP", "direction": "output", "description": "低电平睡眠模式"}
+        ]
+      },
+      "communication": {
+        "description": "通信接口",
+        "pins": [
+          {"pin": "PB10", "function": "USART3_TX", "description": "串口发送"},
+          {"pin": "PB11", "function": "USART3_RX", "description": "串口接收"},
+          {"pin": "PB3", "function": "FDCAN3_RX", "description": "CAN 接收"},
+          {"pin": "PB4", "function": "FDCAN3_TX", "description": "CAN 发送"}
+        ]
+      },
+      "led": {
+        "description": "LED",
+        "pins": [
+          {"pin": "PC15", "function": "LED", "description": "指示灯 (GPIO 输出)"}
+        ]
+      }
+    },
+    "driver": {
+      "model": "DRV8316CR",
+      "specs": {
+        "operating_voltage": "4.5V - 60V",
+        "continuous_current": "8A (峰值 12A)",
+        "deadtime": "典型 500ns",
+        "current_sense_gain": "0.15 V/A",
+        "interface": "三相 PWM (硬件死区)"
+      }
+    },
+    "encoder": {
+      "model": "KTM5910",
+      "specs": {
+        "resolution": "24-bit (可配置 16-bit)",
+        "interface": "SPI Mode 0",
+        "max_frequency": "36 MHz",
+        "crc_check": "支持"
+      }
+    },
+    "motor": {
+      "pole_pairs": 10,
+      "bus_voltage": "24V (默认)",
+      "current_sense_gain": "0.15 V/A"
+    }
+  },
+  "requirements": {
+    "p0_core": {
+      "mcu_platform": [
+        {
+          "id": "MCU-001",
+          "description": "创建 STM32G473CE 板级支持包",
+          "acceptance": "新建 Board/STM32G473CE 目录，包含所有 HAL 初始化代码"
+        },
+        {
+          "id": "MCU-002",
+          "description": "配置系统时钟为 170MHz",
+          "acceptance": "使用 HSI + PLL，系统时钟稳定在 170MHz"
+        },
+        {
+          "id": "MCU-003",
+          "description": "配置 TIM1 为中心对齐 PWM 模式",
+          "acceptance": "PWM 频率 22kHz，死区 500ns，三相互补输出"
+        },
+        {
+          "id": "MCU-004",
+          "description": "配置双 ADC 同步采样",
+          "acceptance": "ADC1/ADC2 注入通道由 TIM1 TRGO 触发"
+        },
+        {
+          "id": "MCU-005",
+          "description": "配置 SPI3 用于编码器通信",
+          "acceptance": "SPI Mode 0，时钟 21.25MHz"
+        },
+        {
+          "id": "MCU-006",
+          "description": "配置 DMA 用于 ADC 和 SPI",
+          "acceptance": "ADC2 使用 DMA，SPI 使用 DMA"
+        }
+      ],
+      "driver_adapter": [
+        {
+          "id": "DRV-001",
+          "description": "实现 DRV8316CR 驾动类",
+          "acceptance": "创建 Drivers/DRV8316 目录，实现初始化、故障检测"
+        },
+        {
+          "id": "DRV-002",
+          "description": "实现 GPIO 控制接口",
+          "acceptance": "DRVOFF、nSLEEP、nFAULT 引脚控制"
+        },
+        {
+          "id": "DRV-003",
+          "description": "实现电流采样接口",
+          "acceptance": "使用片上电流放大器，增益 0.15V/A"
+        },
+        {
+          "id": "DRV-004",
+          "description": "实现故障检测和处理",
+          "acceptance": "检测 nFAULT 信号，上报故障类型"
+        }
+      ],
+      "encoder_adapter": [
+        {
+          "id": "ENC-001",
+          "description": "移植 KTM5910 驾动代码",
+          "acceptance": "从参考项目移植 ktm5910.c/h"
+        },
+        {
+          "id": "ENC-002",
+          "description": "集成到 ODrive Encoder 类",
+          "acceptance": "支持 MODE_SPI_ABS 模式"
+        },
+        {
+          "id": "ENC-003",
+          "description": "实现 16-bit 角度读取",
+          "acceptance": "get_angle_primitive() 返回 0-65535"
+        },
+        {
+          "id": "ENC-004",
+          "description": "实现 CRC 校验",
+          "acceptance": "可选开启，验证数据完整性"
+        },
+        {
+          "id": "ENC-005",
+          "description": "实现零点校准",
+          "acceptance": "支持写入 F.OFS 寄存器"
+        }
+      ],
+      "current_sampling": [
+        {
+          "id": "CUR-001",
+          "description": "实现双 ADC 同步注入采样",
+          "acceptance": "ADC1 采样 A 相，ADC2 采样 B 相"
+        },
+        {
+          "id": "CUR-002",
+          "description": "实现 ADC 中断处理",
+          "acceptance": "注入转换完成中断，触发电流环计算"
+        },
+        {
+          "id": "CUR-003",
+          "description": "实现电流校准",
+          "acceptance": "偏置校准，增益校准"
+        },
+        {
+          "id": "CUR-004",
+          "description": "实现母线电压采样",
+          "acceptance": "规则通道采样 V_BAT"
+        }
+      ],
+      "foc_control": [
+        {
+          "id": "FOC-001",
+          "description": "适配现有 FOC 算法",
+          "acceptance": "保持 MotorControl 模块不变，仅适配硬件接口"
+        },
+        {
+          "id": "FOC-002",
+          "description": "实现电流环控制",
+          "acceptance": "电流环频率 11kHz (PWM/2)"
+        },
+        {
+          "id": "FOC-003",
+          "description": "实现速度环控制",
+          "acceptance": "速度环频率可配置"
+        },
+        {
+          "id": "FOC-004",
+          "description": "实现位置环控制",
+          "acceptance": "位置环频率可配置"
+        }
+      ],
+      "communication": [
+        {
+          "id": "COM-001",
+          "description": "实现 UART3 通信",
+          "acceptance": "支持 ODrive ASCII 协议"
+        },
+        {
+          "id": "COM-002",
+          "description": "实现 FDCAN3 通信",
+          "acceptance": "支持 CAN 总线控制"
+        },
+        {
+          "id": "COM-003",
+          "description": "保留 USB CDC 接口 (可选)",
+          "acceptance": "如有 USB 硬件则支持"
+        }
+      ]
+    },
+    "p1_extended": [
+      {
+        "id": "EXT-001",
+        "description": "实现电机温度保护",
+        "acceptance": "NTC_MOTOR 采样，过温保护"
+      },
+      {
+        "id": "EXT-002",
+        "description": "实现 MOS 温度保护",
+        "acceptance": "NTC_MOS 采样，过温保护"
+      },
+      {
+        "id": "EXT-003",
+        "description": "实现参数持久化",
+        "acceptance": "Flash 存储配置参数"
+      },
+      {
+        "id": "EXT-004",
+        "description": "实现固件升级",
+        "acceptance": "支持 UART/OTA 升级"
+      }
+    ],
+    "p2_optimization": [
+      {
+        "id": "OPT-001",
+        "description": "使用 STM32G4 CORDIC 加速",
+        "acceptance": "硬件三角函数计算"
+      },
+      {
+        "id": "OPT-002",
+        "description": "使用 FMAC 加速滤波",
+        "acceptance": "硬件滤波器"
+      },
+      {
+        "id": "OPT-003",
+        "description": "实现低功耗模式",
+        "acceptance": "待机时进入低功耗"
+      }
+    ]
+  },
+  "architecture": {
+    "directory_structure": {
+      "Board": {
+        "v3": "现有 ODrive v3 板",
+        "STM32G473CE": {
+          "Inc": ["board.h", "main.h", "stm32g4xx_hal_conf.h", "FreeRTOSConfig.h"],
+          "Src": ["board.cpp", "main.c", "tim.c", "adc.c", "spi.c", "gpio.c", "dma.c"],
+          "Drivers": "STM32G4 HAL 驾动",
+          "CMakeLists.txt": "CMake 构建配置",
+          "STM32G473CEU6.ld": "链接脚本"
+        }
+      },
+      "Drivers": {
+        "DRV8301": "现有 DRV8301 驾动",
+        "DRV8316": ["drv8316.hpp", "drv8316.cpp"],
+        "KTM5910": ["ktm5910.h", "ktm5910.c"],
+        "STM32": "STM32 通用驱动"
+      },
+      "MotorControl": ["motor.cpp", "motor.hpp", "encoder.cpp", "encoder.hpp"],
+      "ThirdParty": {
+        "STM32G4xx_HAL_Driver": "STM32G4 HAL 库"
+      }
+    },
+    "software_layers": [
+      {"layer": "Application", "components": ["ODrive API", "ASCII Cmd", "CAN Protocol"]},
+      {"layer": "Motor Control", "components": ["Axis", "Controller", "Sensorless Est.", "Motor", "Encoder", "Thermistor"]},
+      {"layer": "Driver", "components": ["DRV8316 Gate Driver", "KTM5910 Encoder", "STM32 GPIO/SPI Timer/ADC/DMA"]},
+      {"layer": "HAL", "components": ["STM32G4 HAL Driver"]},
+      {"layer": "Hardware", "components": ["STM32G473CE", "DRV8316CR", "KTM5910", "PMSM"]}
+    ],
+    "config_parameters": {
+      "system": {
+        "MOTOR_TIM_PWM_FREQUENCY": 22000,
+        "MOTOR_TIM_CLOCK_HZ": 170000000,
+        "DRV8316_DEADTIME_NS": 500,
+        "TIM_1_8_DEADTIME_CLOCKS": 85,
+        "CURRENT_MEAS_HZ": 11000
+      },
+      "hardware": {
+        "POLE_PAIRS": 10,
+        "PHASE_CURRENT_OPAMP_GAIN": 0.15,
+        "VBUS_S_DIVIDER_RATIO": 11.0,
+        "VBUS_DEFAULT_VOLTS": 24.0,
+        "ADC_REF_VOLTAGE": 3.284,
+        "KTM5910_CPR": 65536
+      }
+    }
+  },
+  "implementation_plan": {
+    "phase1": {
+      "name": "基础平台搭建",
+      "duration_days": 3,
+      "tasks": [
+        {"id": "1.1", "description": "创建 Board/STM32G473CE 目录结构", "output": "目录框架"},
+        {"id": "1.2", "description": "配置 STM32CubeMX 生成初始化代码", "output": "main.c, tim.c, adc.c, spi.c, gpio.c"},
+        {"id": "1.3", "description": "配置 CMake 构建系统", "output": "CMakeLists.txt"},
+        {"id": "1.4", "description": "移植 FreeRTOS", "output": "FreeRTOSConfig.h, freertos.c"},
+        {"id": "1.5", "description": "验证系统时钟和 LED 闪烁", "output": "基础运行验证"}
+      ]
+    },
+    "phase2": {
+      "name": "驱动层开发",
+      "duration_days": 4,
+      "tasks": [
+        {"id": "2.1", "description": "实现 DRV8316CR 驾动类", "output": "drv8316.hpp/cpp"},
+        {"id": "2.2", "description": "移植 KTM5910 编码器驱动", "output": "ktm5910.h/c"},
+        {"id": "2.3", "description": "实现 ADC 双通道同步采样", "output": "adc.c 修改"},
+        {"id": "2.4", "description": "实现 TIM1 PWM 输出", "output": "tim.c 修改"},
+        {"id": "2.5", "description": "验证各驱动独立功能", "output": "单元测试"}
+      ]
+    },
+    "phase3": {
+      "name": "控制层集成",
+      "duration_days": 3,
+      "tasks": [
+        {"id": "3.1", "description": "实现 board.cpp 板级初始化", "output": "board.cpp"},
+        {"id": "3.2", "description": "集成 MotorControl 模块", "output": "编译通过"},
+        {"id": "3.3", "description": "实现 Encoder 接口适配", "output": "encoder.cpp 修改"},
+        {"id": "3.4", "description": "实现电流采样回调", "output": "pwm_adc_cb"},
+        {"id": "3.5", "description": "验证 FOC 开环控制", "output": "电机转动"}
+      ]
+    },
+    "phase4": {
+      "name": "通信与调试",
+      "duration_days": 2,
+      "tasks": [
+        {"id": "4.1", "description": "实现 UART3 通信", "output": "usart.c"},
+        {"id": "4.2", "description": "实现 FDCAN3 通信", "output": "fdcan.c"},
+        {"id": "4.3", "description": "集成 ODrive ASCII 协议", "output": "命令响应"},
+        {"id": "4.4", "description": "系统联调", "output": "完整功能"}
+      ]
+    },
+    "phase5": {
+      "name": "测试与优化",
+      "duration_days": 2,
+      "tasks": [
+        {"id": "5.1", "description": "功能测试", "output": "测试报告"},
+        {"id": "5.2", "description": "性能优化", "output": "优化记录"},
+        {"id": "5.3", "description": "文档编写", "output": "使用文档"},
+        {"id": "5.4", "description": "代码审查", "output": "审查记录"}
+      ]
+    },
+    "total_duration_days": 14
+  },
+  "risks": [
+    {
+      "risk": "STM32G4 HAL 与 F4 差异大",
+      "impact": "高",
+      "probability": "中",
+      "countermeasure": "参考 STM32G4 官方示例代码"
+    },
+    {
+      "risk": "DRV8316 与 DRV8301 接口差异",
+      "impact": "中",
+      "probability": "中",
+      "countermeasure": "封装统一接口，隔离差异"
+    },
+    {
+      "risk": "KTM5910 SPI 协议复杂",
+      "impact": "中",
+      "probability": "低",
+      "countermeasure": "参考项目已有实现"
+    },
+    {
+      "risk": "ADC 同步采样时序问题",
+      "impact": "高",
+      "probability": "中",
+      "countermeasure": "使用示波器验证触发时序"
+    },
+    {
+      "risk": "电流环带宽不足",
+      "impact": "高",
+      "probability": "低",
+      "countermeasure": "优化中断处理，使用 DMA"
+    }
+  ],
+  "acceptance_criteria": {
+    "functional": [
+      {"item": "系统正常启动，LED 闪烁", "status": "pending"},
+      {"item": "编码器角度读取正确", "status": "pending"},
+      {"item": "电流采样数据正确", "status": "pending"},
+      {"item": "电机可以开环转动", "status": "pending"},
+      {"item": "电机可以闭环控制 (电流/速度/位置)", "status": "pending"},
+      {"item": "UART 命令响应正确", "status": "pending"},
+      {"item": "CAN 通信正常", "status": "pending"}
+    ],
+    "performance": [
+      {"item": "PWM 频率稳定在 22kHz", "status": "pending"},
+      {"item": "电流环频率稳定在 11kHz", "status": "pending"},
+      {"item": "电流采样精度 < 5%", "status": "pending"},
+      {"item": "编码器读取延迟 < 50us", "status": "pending"},
+      {"item": "控制周期抖动 < 5us", "status": "pending"}
+    ],
+    "code_quality": [
+      {"item": "编译无警告", "status": "pending"},
+      {"item": "代码符合 ODrive 编码规范", "status": "pending"},
+      {"item": "关键函数有注释", "status": "pending"},
+      {"item": "无内存泄漏", "status": "pending"}
+    ]
+  },
+  "references": [
+    {"id": 1, "name": "STM32G473xx 数据手册", "code": "DS12549"},
+    {"id": 2, "name": "STM32G4xx HAL 驾动用户手册", "code": "UM1785"},
+    {"id": 3, "name": "DRV8316CR 数据手册", "code": "SLVAF84"},
+    {"id": 4, "name": "KTM5910 数据手册", "vendor": "Conntek"},
+    {"id": 5, "name": "ODrive 固件源码", "url": "https://github.com/odriverobotics/ODrive"},
+    {"id": 6, "name": "参考项目代码", "path": "/home/pi/work/MotorControl/code/ODrive_Steven/"},
+    {"id": 7, "name": "硬件原理图", "path": "/home/pi/work/MotorControl/hardware/STM32G473CEU6_board/"}
+  ],
+  "code_examples": {
+    "tim1_pwm_init": {
+      "file": "tim.c",
+      "description": "TIM1 PWM 初始化",
+      "code": "void MX_TIM1_Init(void)\n{\n  TIM_MasterConfigTypeDef sMasterConfig = {0};\n  TIM_OC_InitTypeDef sConfigOC = {0};\n  TIM_BreakDeadTimeConfigTypeDef sBreakDeadTimeConfig = {0};\n\n  htim1.Instance = TIM1;\n  htim1.Init.Prescaler = 0;\n  htim1.Init.CounterMode = TIM_COUNTERMODE_CENTERALIGNED3;\n  htim1.Init.Period = MOTOR_TIM_PERIOD_VALUE;\n  htim1.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;\n  htim1.Init.RepetitionCounter = 0;\n  htim1.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_ENABLE;\n  HAL_TIM_PWM_Init(&htim1);\n\n  sMasterConfig.MasterOutputTrigger = TIM_TRGO_UPDATE;\n  sMasterConfig.MasterOutputTrigger2 = TIM_TRGO2_UPDATE;\n  HAL_TIMEx_MasterConfigSynchronization(&htim1, &sMasterConfig);\n\n  // 配置三路 PWM 输出\n  sConfigOC.OCMode = TIM_OCMODE_PWM1;\n  sConfigOC.OCPolarity = TIM_OCPOLARITY_HIGH;\n  sConfigOC.OCNPolarity = TIM_OCNPOLARITY_HIGH;\n  sConfigOC.OCFastMode = TIM_OCFAST_DISABLE;\n  sConfigOC.OCIdleState = TIM_OCIDLESTATE_RESET;\n  sConfigOC.OCNIdleState = TIM_OCNIDLESTATE_RESET;\n  \n  HAL_TIM_PWM_ConfigChannel(&htim1, &sConfigOC, TIM_CHANNEL_1);\n  HAL_TIM_PWM_ConfigChannel(&htim1, &sConfigOC, TIM_CHANNEL_2);\n  HAL_TIM_PWM_ConfigChannel(&htim1, &sConfigOC, TIM_CHANNEL_3);\n\n  // 死区配置: 500ns\n  sBreakDeadTimeConfig.DeadTime = TIM_1_8_DEADTIME_CLOCKS;  // 85\n  HAL_TIMEx_ConfigBreakDeadTime(&htim1, &sBreakDeadTimeConfig);\n}"
+    },
+    "adc_dual_channel": {
+      "file": "adc.c",
+      "description": "ADC 双通道同步采样",
+      "code": "void MX_ADC1_Init(void)\n{\n  ADC_InjectionConfTypeDef sConfigInjected = {0};\n\n  hadc1.Instance = ADC1;\n  hadc1.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV4;\n  hadc1.Init.Resolution = ADC_RESOLUTION_12B;\n  // ... 其他配置\n\n  // 注入通道: ADC1_IN1 (PA0) SOA/A相电流\n  sConfigInjected.InjectedChannel = ADC_CHANNEL_1;\n  sConfigInjected.InjectedRank = ADC_INJECTED_RANK_1;\n  sConfigInjected.InjectedSamplingTime = ADC_SAMPLETIME_2CYCLES_5;\n  sConfigInjected.ExternalTrigInjecConv = ADC_EXTERNALTRIGINJEC_T1_TRGO;\n  sConfigInjected.ExternalTrigInjecConvEdge = ADC_EXTERNALTRIGINJECCONV_EDGE_RISING;\n  HAL_ADCEx_InjectedConfigChannel(&hadc1, &sConfigInjected);\n}\n\nvoid MX_ADC2_Init(void)\n{\n  // 类似配置 ADC2_IN2 (PA1) SOB/B相电流\n  sConfigInjected.InjectedChannel = ADC_CHANNEL_2;\n  sConfigInjected.ExternalTrigInjecConv = ADC_EXTERNALTRIGINJEC_T1_TRGO;\n  // ...\n}"
+    },
+    "board_config": {
+      "file": "board_config.h",
+      "description": "硬件配置",
+      "code": "#define POLE_PAIRS 10\n#define PHASE_CURRENT_OPAMP_GAIN (0.15f)\n#define PHASE_CURRENT_REV_GAIN (1.0f / PHASE_CURRENT_OPAMP_GAIN)\n#define VBUS_S_DIVIDER_RATIO ((100.0f + 10.0f) / 10.0f)\n#define VBUS_DEFAULT_VOLTS (24.0f)\n#define ADC_REF_VOLTAGE 3.284f\n\n// Gate Driver 配置\n#define SHDN_Pin       GPIO_PIN_14\n#define SHDN_GPIO_Port GPIOB\n#define EN_GATE_Pin       GPIO_PIN_13\n#define EN_GATE_GPIO_Port GPIOC"
+    }
+  }
+}
